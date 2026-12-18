@@ -8,7 +8,11 @@ use crate::popup::{self, Item, Menu};
 use crate::session_menu::{self, Line};
 use crate::tabs::sections as sec;
 use opencode_i18n::{plural, t};
+use super::super::project_head::{self, Place};
+use opencode_kit::model::SharedStr;
+use opencode_kit::servers::ServerKey;
 use rune::{PointerPress, PopupAnchor};
+use rune_kit::shell::TabItemStatus;
 
 /// `Bind::GroupTabs` (⌘G by default), as the menus show it.
 fn group_keys() -> Vec<String> {
@@ -238,4 +242,34 @@ pub(super) fn header(s: &mut App, id: &str, at: PopupAnchor, tx: &mut Tx) {
             _ => {}
         }
     });
+}
+
+/// A right-click on project group \`id\`'s header (Manual's Group by Project): the project's menu
+/// over the group's tabs (\`project_head\`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn project_group(s: &mut App, id: &str, name: &str, uids: &[String], collapsed: bool, place: Option<(ServerKey, Place)>, at: PopupAnchor, tx: &mut Tx) {
+    let mut sessions = Vec::new();
+    let mut unread = Vec::new();
+    for t in uids.iter().filter_map(|u| s.tab(u)).filter(|t| !t.is_draft()) {
+        let key = (t.server.clone(), SharedStr::from(t.id.as_str()));
+        if matches!(crate::view::tab_strip::status(s, t), Some(TabItemStatus::Unread | TabItemStatus::Failed)) {
+            unread.push(key.clone());
+        }
+        sessions.push(key);
+    }
+    let (server, place) = match place {
+        Some((server, place)) => (server, Some(place)),
+        None => (crate::servers::runtime::active(s).clone(), None),
+    };
+    let fold_id = id.to_owned();
+    let group = project_head::Group {
+        server,
+        name: name.to_owned(),
+        place,
+        unread,
+        sessions,
+        collapsed,
+        fold: std::rc::Rc::new(move |s: &mut App, tx: &mut Tx| sec::toggle(s, &fold_id, tx)),
+    };
+    project_head::open_menu(s, group, at, tx);
 }
