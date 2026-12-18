@@ -142,7 +142,7 @@ pub(super) fn preview_header(s: &App, p: &Pal, section: &Section, tabs: &[usize]
     let status = collapsed.then(|| mark(s, tabs)).flatten();
     let (draft_el, slot, _) = collapsed_tail(s, p, tabs, collapsed, status, None);
     row().key("head").w_full().h(H).pl(section_head::PAD_START).pr(4.0).gap(section_head::GAP).center_y().radius(section_head::RADIUS).motion(super::GLIDE)
-        .children(group.then(|| group_avatar(s, p, section, tabs))).child(label).children(collapsed.then(|| section_head::count_badge(p, tabs.len()))).child(el().grow(1.0))
+        .children(group.then(|| group_avatar(s, p, section, tabs))).child(label).children(section_head::folded_count(s, p, collapsed, tabs.len())).child(el().grow(1.0))
         .child(row().key("tail").gap(3.0).center_y().children(draft_el).child(slot))
 }
 
@@ -168,8 +168,7 @@ fn group_avatar(s: &App, p: &Pal, section: &Section, tabs: &[usize]) -> El {
     el().key("avatar").size(16.0, 16.0).center().child(inner)
 }
 
-/// `options` puts the List options button before the end slot (the list's first header).
-pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden_sec: bool, options: bool) -> El {
+pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden_sec: bool) -> El {
     let group = sec::model::is_group(&section.id);
     let st = sec::state(s);
     let collapsed = section.collapsed;
@@ -193,7 +192,6 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
     }
     let label = section_head::label(section.name.clone(), if target { p.text } else { p.muted }, group);
     let status = collapsed.then(|| mark(s, tabs)).flatten();
-    let marked = status.is_some();
     let (draft_el, slot, hidden_draft) = collapsed_tail(
         s,
         p,
@@ -206,17 +204,10 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
     let avatar = group.then(|| group_avatar(s, p, section, tabs));
     let (wash, ring) = target_tint(p, hd.direct, hd.member).unwrap_or((Color::TRANSPARENT, 0.0));
     let head = if hidden_draft { head.description_static(t!("rune.sidebar.unsentDraft")) } else { head };
-    let (head, pad_end) = section_head::end(
-        s,
-        p,
-        head.pl(section_head::PAD_START).gap(section_head::GAP)
-            .children(avatar).child(label).children(collapsed.then(|| section_head::count_badge(p, tabs.len()))).child(el().grow(1.0)),
-        end,
-        marked,
-        options,
-        collapsed,
-    );
-    wire_header_actions(head.pr(pad_end).fill(wash).box_shadow(Pal::ring_in(p.accent.alpha(ring))), &section.id)
+    let head = head.pl(section_head::PAD_START).pr(section_head::PAD_END).gap(section_head::GAP)
+        .children(avatar).child(label).children(section_head::folded_count(s, p, collapsed, tabs.len())).child(el().grow(1.0))
+        .child(end);
+    wire_header_actions(head.fill(wash).box_shadow(Pal::ring_in(p.accent.alpha(ring))), &section.id)
 }
 
 /// Section `id`'s header in the Recent sidebar (`key`): the same header over its sessions, folded
@@ -232,19 +223,11 @@ pub(crate) fn recent(s: &App, p: &Pal, key: String, id: &str, name: &str, collap
     }
     let slot = removable_end_slot(p, id, status.filter(|_| collapsed));
     let (toggle_id, rename_id, menu_id) = (id.to_owned(), id.to_owned(), id.to_owned());
-    let (head, pad_end) = section_head::end(
-        s,
-        p,
-        head.hover(p.hover).pl(section_head::PAD_START).gap(section_head::GAP)
-            .child(section_head::label(name.to_owned(), p.muted, false))
-            .children(collapsed.then(|| section_head::count_badge(p, count)))
-            .child(el().grow(1.0)),
-        section_head::tail(None, slot),
-        status.is_some() && collapsed,
-        false,
-        collapsed,
-    );
-    head.pr(pad_end)
+    head.hover(p.hover).pl(section_head::PAD_START).pr(section_head::PAD_END).gap(section_head::GAP)
+        .child(section_head::label(name.to_owned(), p.muted, false))
+        .children(section_head::folded_count(s, p, collapsed, count))
+        .child(el().grow(1.0))
+        .child(section_head::tail(None, slot))
         .on_press(move |s: &mut App, _: &mut Tx| sec::sessions::fold(s, &toggle_id))
         .on_double_press(move |s: &mut App, tx: &mut Tx| sec::start_rename(s, &rename_id, tx))
         .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| super::menu::recent_header(s, &menu_id, collapsed, press.into(), tx))
