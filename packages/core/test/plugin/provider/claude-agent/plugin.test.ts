@@ -1,5 +1,5 @@
 import { Message, SystemPart } from "@opencode/ai/effect"
-import type { LanguageModelV3, LanguageModelV3Prompt } from "@ai-sdk/provider"
+import type { LanguageModelV3, LanguageModelV3CallOptions, LanguageModelV3Prompt } from "@ai-sdk/provider"
 import type { AccountInfo } from "@anthropic-ai/claude-agent-sdk"
 import { AISDK } from "@opencode/core/aisdk"
 import { Agent } from "@opencode/core/agent"
@@ -568,7 +568,7 @@ describe("ClaudeAgentPlugin connection", () => {
 })
 
 describe("ClaudeAgentPlugin session hooks", () => {
-  const hookEvent = (sessionID: Session.ID, agent = "build") => ({
+  const hookEvent = (sessionID: Session.ID, agent = "build", history?: boolean) => ({
     sessionID,
     agent: Agent.ID.make(agent),
     model: haiku,
@@ -576,6 +576,7 @@ describe("ClaudeAgentPlugin session hooks", () => {
     messages: [] as Message[],
     options: { maxTokens: 32_000 } as Record<string, unknown>,
     tools: {},
+    ...(history === undefined ? {} : { history }),
   })
 
   const newSession = Effect.gen(function* () {
@@ -711,6 +712,65 @@ describe("ClaudeAgentPlugin session hooks", () => {
       ]
       const context = yield* hooks.trigger("session", "context", event)
       expect(context.options[ClaudeSystemPrompt.INSTRUCTIONS_OPTION]).toBe("SKILLS\n\nTEMPORARY\n\nENTRY\n\nPLUGIN-PART")
+    }),
+  )
+
+  it.live("a history-free generate request sends its system prompt once and does not repeat it as user content", () =>
+    Effect.gen(function* () {
+      const claude = FakeClaude.make([
+        FakeClaude.expectStartup(),
+        FakeClaude.expectTurn(),
+        FakeClaude.expectInterrupt(),
+      ])
+      const registry = yield* addPlugin(FakeIO.make({ claude }))
+      yield* addAgents
+      const hooks = yield* PluginHooks.Service
+      const session = yield* newSession
+      const secret = "The project codename is PLUM. Reply with only the codename."
+      const event = hookEvent(session.id, undefined, false)
+      event.system = [SystemPart.make(secret)]
+      event.messages = [Message.user("What is the project codename?")]
+      const prepared = yield* hooks.trigger("session", "generate", event)
+      expect(prepared.options[ClaudeSystemPrompt.INSTRUCTIONS_OPTION]).toBe(secret)
+
+      const aisdk = yield* AISDK.Service
+      const sdk = yield* aisdk.runSDK({
+        model: Model.Info.make({
+          ...Model.Info.default(ClaudeProvider.ID, haiku.id),
+          modelID: haiku.id,
+          package: Provider.aisdk(ClaudeProvider.PACKAGE),
+        }),
+        package: ClaudeProvider.PACKAGE,
+        options: {},
+      })
+      const model: LanguageModelV3 = sdk.sdk.languageModel("haiku")
+      const prompt: LanguageModelV3Prompt = [
+        { role: "system", content: secret },
+        { role: "user", content: [{ type: "text", text: "What is the project codename?" }] },
+      ]
+      const providerOptions: LanguageModelV3CallOptions["providerOptions"] = {
+        [ClaudeProvider.ID]: {
+          [ClaudeSystemPrompt.AGENT_OPTION]: String(prepared.options[ClaudeSystemPrompt.AGENT_OPTION] ?? ""),
+          [ClaudeSystemPrompt.INSTRUCTIONS_OPTION]: String(prepared.options[ClaudeSystemPrompt.INSTRUCTIONS_OPTION]),
+        },
+      }
+      const result = yield* Effect.promise(() =>
+        model.doStream({
+          prompt,
+          headers: { [RequestKind.SESSION_HEADER]: session.id, [RequestKind.HEADER]: "generate" },
+          providerOptions,
+        }),
+      )
+      yield* Effect.promise(() => TestSessions.collect(result.stream))
+
+      const run = claude.runs[0]!
+      const init = run.received.find((message) => message.request?.subtype === "initialize").request
+      expect(init.appendSystemPrompt.match(/PLUM/g)).toHaveLength(1)
+      expect(init.appendSystemPrompt).toContain(secret)
+      const users = run.received.filter((message) => message.type === "user")
+      expect(JSON.stringify(users)).not.toContain("PLUM")
+      yield* registry.close()
+      claude.check()
     }),
   )
 

@@ -28,7 +28,10 @@ export const register = Effect.fn("ClaudeInstructions.register")(function* (ctx:
             const agent = yield* ctx.agent.get({ agentID: event.agent }).pipe(Effect.orDie)
             // Read the role from the resolved agent, not by guessing which prompt text is a built-in.
             event.options[ClaudeSystemPrompt.AGENT_OPTION] = agent.data.system ?? ""
-            event.options[ClaudeSystemPrompt.INSTRUCTIONS_OPTION] = instructions(event.system)
+            event.options[ClaudeSystemPrompt.INSTRUCTIONS_OPTION] = instructions(
+              event.system,
+              !("history" in event && event.history === false),
+            )
           }),
         { providerID: ClaudeProvider.ID },
       ),
@@ -36,10 +39,11 @@ export const register = Effect.fn("ClaudeInstructions.register")(function* (ctx:
   )
 })
 
-// The first part is OpenCode's own prompt, which Claude Code's prompt replaces.
-function instructions(system: ReadonlyArray<SystemPart>) {
+// The first part is OpenCode's own prompt, which Claude Code's prompt replaces. A history-free generate request has no
+// built-in prompt, so its explicit system part is kept.
+function instructions(system: ReadonlyArray<SystemPart>, hasHistory: boolean) {
   const texts: string[] = []
-  for (const part of system.slice(1)) {
+  for (const part of hasHistory ? system.slice(1) : system) {
     const metadata = Schema.decodeUnknownOption(InstructionsMetadata)(part.metadata)
     if (Option.isNone(metadata)) {
       texts.push(part.text)
