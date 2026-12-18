@@ -9,6 +9,7 @@ use rune_kit::shell::TabItemStatus;
 use super::*;
 use crate::popup::{self, Item, Menu, MenuButton as _};
 use crate::session_menu::{Spot, Target, preferences};
+use crate::shell::navigation::row::{AgeBucket, LINE_GAP, PinDetails};
 use crate::tabs::pins::{self, HiddenMark, PinColor, PinGroup, PinItem, PinRef};
 use opencode_i18n::t;
 use session_view::style::{DOT, DOT_BADGE, Dot, dot_color, status_dot};
@@ -323,6 +324,10 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
     let row_key = format!("pin-{rkey}");
     let panel_controls =
         d.active && !s.narrow() && s.nav_surface() == crate::tabs::actions::NavSurface::Tabs;
+    let details = PinDetails::of(s, &r.server, &r.session_id, d.project.map(|pr| pr.name.as_str()));
+    // The project's tile leads the row unless its name is shown, as on every other row; a
+    // shortcut hint still takes the tile's place.
+    let leads = details.design.tile() || (ctx.show_hints && d.shortcut.is_some());
     let build_row = |editing: Option<El>| {
         let show_draft = has_draft && editing.is_none();
         let avatar = crate::icons::tab_badge(s, p, d.project, &d.title, d.shortcut, ctx.show_hints);
@@ -348,11 +353,9 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
             .focus_selected(d.active)
             .controls(if panel_controls { "panel-body" } else { "" })
             .w_full()
-            .h(28.0)
             .pl(8.0)
             .pr(4.0)
             .gap(8.0)
-            .center_y()
             .radius(6.0)
             .focus_inset(p)
             .fill(if highlighted { p.pressed } else if marked { p.hover } else { Color::TRANSPARENT })
@@ -372,19 +375,40 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
                 }
                 open_pin_menu(s, &pin_ctx, press, tx);
             })
-            .child(el().size(16.0, 16.0).center().child(avatar))
-            .child(title_el);
+            .children(leads.then(|| el().size(16.0, 16.0).center().child(avatar)));
         if d.muted || show_draft {
             item = item.description(super::pins::row_description(d.status, d.muted, show_draft));
         }
-        if show_draft {
-            item = item.child(el().key("draft-badge").size(16.0, 16.0).center().child(super::pins::draft_mark(p)));
-        }
-        if let Some(m) = mark {
+        let draft = show_draft.then(|| el().key("draft-badge").size(16.0, 16.0).center().child(super::pins::draft_mark(p)));
+        let meta = if highlighted { p.muted } else { p.faint };
+        let age_label = details.age.map(AgeBucket::format);
+        match details.design.second_line(p, details.project, details.server.as_deref(), age_label.as_deref(), meta) {
             // Matches `TabNavItem` (`pinned-area.tsx:545-565`, `tab-nav.css:1-8`): 20×20 slot 4 pt from end.
-            item = item.child(el().key("status").size(20.0, 20.0).center().child(m));
+            None => item
+                .h(28.0)
+                .center_y()
+                .child(title_el)
+                .children(draft)
+                .children(mark.map(|m| el().key("status").size(20.0, 20.0).center().child(m))),
+            // Two lines as New navigation's list rows (`navigation/row.rs`): the tile and status
+            // hang from the title's line, Show on row's details below it.
+            Some(line2) => {
+                let line1 = row()
+                    .key("line1")
+                    .w_full()
+                    .h(16.0)
+                    .gap(8.0)
+                    .center_y()
+                    .child(title_el)
+                    .children(draft)
+                    .children(mark.map(|m| el().key("status").size(20.0, 16.0).center().child(m)));
+                item.min_h(details.design.height())
+                    .pt(6.0)
+                    .pb(6.0)
+                    .items_start()
+                    .child(col().grow(1.0).shrink().min_w(0.0).gap(LINE_GAP).child(line1).child(line2))
+            }
         }
-        item
     };
     if let Some(field) = editing_field {
         return build_row(Some(field)).key(row_key);
@@ -409,6 +433,7 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
             ctx.show_hints,
         ),
         (d.title.as_str(), project_key),
+        (&details, leads),
     )
         .hash(&mut h);
     rune::memo(row_key.as_str(), h.finish(), || build_row(None))
